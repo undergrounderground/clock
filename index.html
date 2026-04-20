@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Clock</title>
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; }
+
+    /* Helvetica-first font stack throughout */
+    body, input, button, textarea {
+      font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    }
+    body { background: #000; color: #f0ede6; }
+    input::placeholder, textarea::placeholder { opacity: 0.22; }
+    input:focus, textarea:focus { outline: none; }
+    textarea { resize: none; }
+    button { cursor: pointer; }
+    ::-webkit-scrollbar { width: 3px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 2px; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
+    .fade-in { animation: fadeIn 0.2s ease forwards; }
+
+    @keyframes ring-cw  { from { transform: rotate(0turn);  } to { transform: rotate(1turn);  } }
+    @keyframes ring-ccw { from { transform: rotate(0turn);  } to { transform: rotate(-1turn); } }
+    .ring-spin-cw-slow  { animation: ring-cw  40s linear infinite; }
+    .ring-spin-cw-med   { animation: ring-cw  18s linear infinite; }
+    .ring-spin-cw-fast  { animation: ring-cw   7s linear infinite; }
+    .ring-spin-ccw-slow { animation: ring-ccw 40s linear infinite; }
+    .ring-spin-ccw-med  { animation: ring-ccw 18s linear infinite; }
+    .ring-spin-ccw-fast { animation: ring-ccw  7s linear infinite; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+
+const FONT = "'Helvetica Neue', Helvetica, Arial, sans-serif";
+
+// ─── TWEAK DEFAULTS ───────────────────────────────────────────────────────────
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "bgColor": "#000000",
+  "showFrame": false,
+  "accentColor": "#e8402a",
+  "faceColor": "#ffffff",
+  "showTicks": false,
+  "showHands": false
+}/*EDITMODE-END*/;
+
+// ─── GEOMETRY ─────────────────────────────────────────────────────────────────
+const CX = 230, CY = 230;
+const R     = 190;
+const BEZEL = 22;
+const LABEL_R = 156;
+
+const HOUR_POS = Array.from({ length: 12 }, (_, i) => {
+  const ang = (i * 30 - 90) * Math.PI / 180;
+  return { h: i===0?12:i, i, x: CX+LABEL_R*Math.cos(ang), y: CY+LABEL_R*Math.sin(ang) };
+});
+const HOUR_LABELS = ['12','1','2','3','4','5','6','7','8','9','10','11'];
+
+// Mode 3 — tight-packed rows, bigger text
+const ROW_FONT   = 19;
+const ROW_LINE_H = 30; // px between row centers
+const ROW_PAD    = 22; // inner chord padding each side — generous to prevent clipping
+const ROW_AVG_CW = ROW_FONT * 0.68; // conservative estimate — prevents overflow
+
+function computeRowOffsets(n) {
+  const span = (n - 1) * ROW_LINE_H;
+  return Array.from({ length: n }, (_, i) => -span/2 + i * ROW_LINE_H);
+}
+function chordBounds(yOff) {
+  const hw = Math.sqrt(Math.max(0, R*R - yOff*yOff)) - ROW_PAD;
+  return { x: CX - hw, width: hw * 2 };
+}
+function rowMaxChars(yOff) {
+  return Math.max(4, Math.floor(chordBounds(yOff).width / ROW_AVG_CW));
+}
+
+// Mode 4 — rings spaced ~half-char-height apart
+// Gap between adjacent ring edges = avg of the two ring font sizes * 0.25
+const RING_FS    = [11.5, 11, 11, 10.5];
+const RING_RADII = (() => {
+  const out = [172];
+  for (let i = 1; i < 4; i++) {
+    const gap = 2; // 2px between ring text edges — very tight
+    out.push(Math.round(out[i-1] - RING_FS[i-1]/2 - gap - RING_FS[i]/2));
+  }
+  return out; // [172, 158, 145, 132]
+})();
+
+const ringCirc = (r) => 2 * Math.PI * r;
+const circlePath = (r) =>
+  `M ${CX} ${CY-r} A ${r} ${r} 0 0 1 ${CX} ${CY+r} A ${r} ${r} 0 0 1 ${CX} ${CY-r}`;
+const defaultRS = () => ({ speed:'med', dir:'cw', justify:false });
+
+// Font helpers
+const sw_fs = (len) => {
+  if (len<=1) return 26; if (len>=20) return 5;
+  return Math.round(26-(len-1)*(21/19));
+};
+const m2_fs = (len) => {
+  if (!len) return 15; if (len<=2) return 18; if (len<=5) return 14;
+  if (len<=9) return 11; if (len<=13) return 9; return 7.5;
+};
+const faceTextColor = (hex) => {
+  const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16);
+  return (0.299*r+0.587*g+0.114*b)/255>0.45?'#111111':'#f0ede6';
+};
+
+// Word-justify a string across a given pixel width
+// Returns array of {word, x} or null if ≤1 word
+function wordJustifyPositions(txt, startX, totalWidth) {
+  const words = txt.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  if (words.length === 1) return [{ word: words[0], x: CX, anchor: 'middle' }];
+  const wordWidths = words.map(w => w.length * ROW_AVG_CW);
+  const totalW = wordWidths.reduce((a,b)=>a+b,0);
+  const gap = (totalWidth - totalW) / (words.length - 1);
+  const endX = startX + totalWidth;
+  let x = startX;
+  return words.map((word, i) => {
+    const isLast = i === words.length - 1;
+    // Pin last word flush to right edge — prevents any overflow
+    const xPos = isLast ? endX - wordWidths[i] : x;
+    const pos = { word, x: xPos, anchor: 'start' };
+    x += wordWidths[i] + gap;
+    return pos;
+  });
+}
+
+// ─── LIVE TIME ────────────────────────────────────────────────────────────────
+function useTime() {
+  const [t, set] = useState(new Date());
+  useEffect(() => {
+    let raf;
+    const tick = () => { set(new Date()); raf = requestAnimationFrame(tick); };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return t;
+}
+
+// ─── HANDS ───────────────────────────────────────────────────────────────────
+function Hands({ time, accent, textCol, show }) {
+  if (!show) return null;
+  const ms=time.getMilliseconds(), sec=time.getSeconds()+ms/1000,
+        min=time.getMinutes()+sec/60, hr=(time.getHours()%12)+min/60;
+  const pt=(frac,total,len,back=0)=>{
+    const rad=(frac/total*360-90)*Math.PI/180;
+    return{fx:CX-back*Math.cos(rad),fy:CY-back*Math.sin(rad),tx:CX+len*Math.cos(rad),ty:CY+len*Math.sin(rad)};
+  };
+  const H=pt(hr,12,72,14), M=pt(min,60,120,10), S=pt(sec,60,118,22);
+  return (
+    <g>
+      <line x1={H.fx} y1={H.fy} x2={H.tx} y2={H.ty} stroke={textCol} strokeWidth="1.5" strokeLinecap="round"/>
+      <line x1={M.fx} y1={M.fy} x2={M.tx} y2={M.ty} stroke={textCol} strokeWidth="2.2" strokeLinecap="round"/>
+      <line x1={S.fx} y1={S.fy} x2={S.tx} y2={S.ty} stroke={accent} strokeWidth="1.2" strokeLinecap="round"/>
+      <circle cx={CX} cy={CY} r="5.5" fill={textCol}/>
+      <circle cx={CX} cy={CY} r="2.5" fill={accent}/>
+    </g>
+  );
+}
+
+// ─── TICKS ───────────────────────────────────────────────────────────────────
+function Ticks({ show, textCol }) {
+  if (!show) return null;
+  return (
+    <g>
+      {Array.from({length:60},(_,i)=>{
+        const isH=i%5===0, ang=(i*6-90)*Math.PI/180, r1=isH?R-16:R-8;
+        return <line key={i}
+          x1={CX+r1*Math.cos(ang)} y1={CY+r1*Math.sin(ang)}
+          x2={CX+(R-1)*Math.cos(ang)} y2={CY+(R-1)*Math.sin(ang)}
+          stroke={textCol} strokeWidth={isH?1.5:0.7} opacity={isH?0.3:0.14}/>;
+      })}
+    </g>
+  );
+}
+
+// ─── LABELS ──────────────────────────────────────────────────────────────────
+function Labels({ mode, sw, words12, rows6, rowCount, rings, ringCount, ringSettings, centerText, textCol }) {
+  if (mode===1) {
+    const word=sw.trim()||'·', fs=sw_fs(word==='·'?1:sw.trim().length);
+    const ls=sw.trim().length>13?'-0.03em':sw.trim().length>8?'0':'0.02em';
+    return <g>{HOUR_POS.map(({h,x,y})=>(
+      <text key={h} x={x} y={y} textAnchor="middle" dominantBaseline="middle"
+        fontSize={fs} fontWeight="700" fill={textCol} fontFamily={FONT} letterSpacing={ls}>{word}</text>
+    ))}</g>;
+  }
+
+  if (mode===2) {
+    return <g>{HOUR_POS.map(({h,x,y},i)=>{
+      const w=(words12[i]||'').trim();
+      if (!w) return null;
+      return <text key={h} x={x} y={y} textAnchor="middle" dominantBaseline="middle"
+        fontSize={m2_fs(w.length)} fontWeight="700" fill={textCol} fontFamily={FONT}>{w}</text>;
+    })}</g>;
+  }
+
+  if (mode===3) {
+    const offsets=computeRowOffsets(rowCount);
+    return (
+      <g>
+        {offsets.map((yOff,i)=>{
+          const txt=(rows6[i]||'').trim();
+          if (!txt) return null;
+          const y=CY+yOff;
+          const {x:startX, width:cw}=chordBounds(yOff);
+          const words=txt.split(/\s+/).filter(Boolean);
+
+          if (words.length<=1) {
+            // Single word: center it; compress glyphs only if it genuinely overflows
+            const estW=txt.length*ROW_AVG_CW;
+            const tooWide=estW>cw;
+            return (
+              <text key={i} x={tooWide?startX:CX} y={y}
+                textAnchor={tooWide?'start':'middle'} dominantBaseline="middle"
+                fontSize={ROW_FONT} fontWeight="700" fill={textCol} fontFamily={FONT}
+                {...(tooWide?{textLength:cw,lengthAdjust:'spacingAndGlyphs'}:{})}>
+                {txt}
+              </text>
+            );
+          }
+
+          // Multiple words: first word left-anchored, last word right-anchored,
+          // middle words at equal intervals. Pure word-spacing — no character tracking.
+          const n=words.length;
+          return (
+            <text key={i} y={y} dominantBaseline="middle"
+              fontSize={ROW_FONT} fontWeight="700" fill={textCol} fontFamily={FONT}>
+              {words.map((word,j)=>{
+                const isLast=j===n-1;
+                const xPos=startX+j*(cw/(n-1));
+                return <tspan key={j} x={xPos} textAnchor={isLast?'end':'start'}>{word}</tspan>;
+              })}
+            </text>
+          );
+        })}
+      </g>
+    );
+  }
+
+  if (mode===4) {
+    return (
+      <g>
+        {rings.slice(0,ringCount).map((txt,i)=>{
+          if (!txt.trim()) return null;
+          const rs=ringSettings[i]||defaultRS();
+          const fs=RING_FS[i];
+          const circ=ringCirc(RING_RADII[i]);
+          const spinCls=rs.speed==='off'?'':`ring-spin-${rs.dir}-${rs.speed}`;
+          return (
+            <g key={i} className={spinCls} style={{transformOrigin:`${CX}px ${CY}px`}}>
+              <text fontSize={fs} fontWeight="700" fill={textCol} fontFamily={FONT}
+                {...(rs.justify?{textLength:circ,lengthAdjust:'spacing'}:{})}>
+                <textPath href={`#ring-path-${i}`} startOffset="0%">{txt}</textPath>
+              </text>
+            </g>
+          );
+        })}
+        {centerText.trim()&&(
+          <text x={CX} y={CY} textAnchor="middle" dominantBaseline="middle"
+            fontSize="9" fontWeight="500" fill={textCol} fontFamily={FONT} letterSpacing="0.08em">
+            {centerText}
+          </text>
+        )}
+      </g>
+    );
+  }
+  return null;
+}
+
+// ─── UI ATOMS ─────────────────────────────────────────────────────────────────
+const MUTED='rgba(240,237,230,0.35)', DIVIDER='rgba(255,255,255,0.08)', IBDR='rgba(255,255,255,0.13)';
+
+function SLabel({children}) {
+  return <div style={{fontSize:'10px',letterSpacing:'0.13em',fontWeight:'700',color:MUTED,marginBottom:'8px'}}>{children}</div>;
+}
+function SInput({value,onChange,maxLength,placeholder,large}) {
+  return (
+    <input type="text" value={value} maxLength={maxLength} onChange={onChange} placeholder={placeholder}
+      style={{width:'100%',padding:large?'11px 14px':'7px 11px',
+        background:'rgba(255,255,255,0.05)',border:`1px solid ${IBDR}`,
+        color:'#f0ede6',borderRadius:'3px',fontSize:large?'17px':'12.5px',
+        fontWeight:'700',letterSpacing:'0.04em',transition:'border-color 0.15s'}}
+      onFocus={e=>e.target.style.borderColor='rgba(240,237,230,0.45)'}
+      onBlur={e=>e.target.style.borderColor=IBDR}/>
+  );
+}
+function STextarea({value,onChange,maxLength,placeholder}) {
+  return (
+    <textarea value={value} maxLength={maxLength} onChange={onChange} placeholder={placeholder} rows={3}
+      style={{width:'100%',padding:'8px 11px',
+        background:'rgba(255,255,255,0.05)',border:`1px solid ${IBDR}`,
+        color:'#f0ede6',borderRadius:'3px',fontSize:'12.5px',
+        fontWeight:'700',letterSpacing:'0.04em',transition:'border-color 0.15s',
+        lineHeight:'1.5'}}
+      onFocus={e=>e.target.style.borderColor='rgba(240,237,230,0.45)'}
+      onBlur={e=>e.target.style.borderColor=IBDR}/>
+  );
+}
+function ModeBtn({active,onClick,children,style}) {
+  return (
+    <button onClick={onClick} style={{flex:1,padding:'9px 4px',
+      background:active?'#f0ede6':'transparent',color:active?'#111':MUTED,
+      border:`1px solid ${active?'#f0ede6':IBDR}`,borderRadius:'3px',
+      fontSize:'10px',fontWeight:'700',letterSpacing:'0.1em',transition:'all 0.15s',...style}}>
+      {children}
+    </button>
+  );
+}
+function SmBtn({active,onClick,children,disabled}) {
+  return (
+    <button onClick={onClick} disabled={disabled} style={{padding:'5px 9px',
+      background:active?'#f0ede6':'transparent',color:active?'#111':disabled?'rgba(255,255,255,0.18)':MUTED,
+      border:`1px solid ${active?'#f0ede6':disabled?'rgba(255,255,255,0.07)':IBDR}`,
+      borderRadius:'3px',fontSize:'10px',fontWeight:'700',letterSpacing:'0.08em',
+      transition:'all 0.15s',cursor:disabled?'default':'pointer'}}>
+      {children}
+    </button>
+  );
+}
+function Counter({value,min,max,onChange}) {
+  return (
+    <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
+      <SmBtn onClick={()=>onChange(Math.max(min,value-1))} disabled={value<=min}>−</SmBtn>
+      <span style={{fontSize:'13px',fontWeight:'700',color:'#f0ede6',minWidth:'16px',textAlign:'center'}}>{value}</span>
+      <SmBtn onClick={()=>onChange(Math.min(max,value+1))} disabled={value>=max}>+</SmBtn>
+    </div>
+  );
+}
+
+// ─── APP ─────────────────────────────────────────────────────────────────────
+function App() {
+  const [tweaks,setTweaks]=useState(()=>{
+    try{return{...TWEAK_DEFAULTS,...JSON.parse(localStorage.getItem('clk_tw')||'{}')};}
+    catch{return TWEAK_DEFAULTS;}
+  });
+  const [tweaksVis,setTweaksVis]=useState(false);
+  const [tweaksMin,setTweaksMin]=useState(false); // minimised state
+
+  useEffect(()=>{
+    const h=e=>{
+      if(e.data?.type==='__activate_edit_mode')   setTweaksVis(true);
+      if(e.data?.type==='__deactivate_edit_mode') setTweaksVis(false);
+    };
+    window.addEventListener('message',h);
+    window.parent.postMessage({type:'__edit_mode_available'},'*');
+    return ()=>window.removeEventListener('message',h);
+  },[]);
+
+  const setTweak=(k,v)=>{
+    const n={...tweaks,[k]:v};
+    setTweaks(n);
+    localStorage.setItem('clk_tw',JSON.stringify(n));
+    window.parent.postMessage({type:'__edit_mode_set_keys',edits:{[k]:v}},'*');
+  };
+
+  const [mode,       setMode]       = useState(()=>parseInt(localStorage.getItem('clk_mode')||'1'));
+  const [sw,         setSw]         = useState(()=>localStorage.getItem('clk_sw')||'TIME');
+  const [words12,    setWords12]    = useState(()=>{try{return JSON.parse(localStorage.getItem('clk_12w'))||Array(12).fill('');}catch{return Array(12).fill('');}});
+  const [rows6,      setRows6]      = useState(()=>{try{return JSON.parse(localStorage.getItem('clk_6r'))||Array(12).fill('');}catch{return Array(12).fill('');}});
+  const [rowCount,   setRowCount]   = useState(()=>parseInt(localStorage.getItem('clk_rc')||'6'));
+  const [rings,      setRings]      = useState(()=>{try{return JSON.parse(localStorage.getItem('clk_rings'))||Array(4).fill('');}catch{return Array(4).fill('');}});
+  const [ringCount,  setRingCount]  = useState(()=>parseInt(localStorage.getItem('clk_rcount')||'2'));
+  const [ringSettings,setRingSettings]=useState(()=>{try{return JSON.parse(localStorage.getItem('clk_rset'))||Array(4).fill(null).map(defaultRS);}catch{return Array(4).fill(null).map(defaultRS);}});
+  const [centerText, setCenterText] = useState(()=>localStorage.getItem('clk_ct')||'');
+  const [panelOpen,  setPanel]      = useState(true);
+  const time=useTime();
+
+  useEffect(()=>localStorage.setItem('clk_mode',  mode),                       [mode]);
+  useEffect(()=>localStorage.setItem('clk_sw',    sw),                         [sw]);
+  useEffect(()=>localStorage.setItem('clk_12w',   JSON.stringify(words12)),    [words12]);
+  useEffect(()=>localStorage.setItem('clk_6r',    JSON.stringify(rows6)),      [rows6]);
+  useEffect(()=>localStorage.setItem('clk_rc',    rowCount),                   [rowCount]);
+  useEffect(()=>localStorage.setItem('clk_rings', JSON.stringify(rings)),      [rings]);
+  useEffect(()=>localStorage.setItem('clk_rcount',ringCount),                  [ringCount]);
+  useEffect(()=>localStorage.setItem('clk_rset',  JSON.stringify(ringSettings)),[ringSettings]);
+  useEffect(()=>localStorage.setItem('clk_ct',    centerText),                 [centerText]);
+
+  const T=v=>v.toUpperCase();
+  const accent=tweaks.accentColor, faceBg=tweaks.faceColor, textCol=faceTextColor(faceBg);
+  const upd12 =(i,v)=>{const n=[...words12];n[i]=T(v);setWords12(n);};
+  const updRow=(i,v)=>{const n=[...rows6];  n[i]=T(v);setRows6(n);};
+  const updRing=(i,v)=>{const n=[...rings]; n[i]=T(v);setRings(n);};
+  const updRS=(i,k,v)=>{const n=ringSettings.map((s,j)=>j===i?{...s,[k]:v}:s);setRingSettings(n);};
+
+  const rowOffsets=useMemo(()=>computeRowOffsets(rowCount),[rowCount]);
+  const SIZE=CX*2;
+  const SPEED_OPTS=[{k:'off',l:'—'},{k:'slow',l:'SLOW'},{k:'med',l:'MED'},{k:'fast',l:'FAST'}];
+
+  return (
+    <div style={{display:'flex',height:'100vh',background:tweaks.bgColor,color:'#f0ede6',
+      fontFamily:FONT,overflow:'hidden',transition:'background 0.4s'}}>
+
+      {/* CLOCK */}
+      <div style={{flex:1,display:'flex',alignItems:'center',justifyContent:'center',position:'relative'}}>
+        <svg viewBox={`0 0 ${SIZE} ${SIZE}`} style={{width:'min(645px,92vmin)',height:'min(645px,92vmin)',overflow:'visible'}}>
+          <defs>
+            <clipPath id="faceClip"><circle cx={CX} cy={CY} r={R-1}/></clipPath>
+            {Array.from({length:4},(_,i)=>(
+              <path key={i} id={`ring-path-${i}`} d={circlePath(RING_RADII[i])} fill="none"/>
+            ))}
+          </defs>
+          {tweaks.showFrame&&(
+            <>
+              <circle cx={CX} cy={CY} r={R+BEZEL} fill="#1a1a1a"/>
+              <circle cx={CX} cy={CY} r={R+BEZEL} fill="none" stroke="rgba(0,0,0,0.55)" strokeWidth="3"/>
+              <circle cx={CX} cy={CY} r={R+1}     fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1"/>
+            </>
+          )}
+          <circle cx={CX} cy={CY} r={R} fill={faceBg}/>
+          <g clipPath="url(#faceClip)">
+            <Ticks show={tweaks.showTicks} textCol={textCol}/>
+            <Labels mode={mode} sw={sw} words12={words12} rows6={rows6} rowCount={rowCount}
+              rings={rings} ringCount={ringCount} ringSettings={ringSettings}
+              centerText={centerText} textCol={textCol}/>
+          </g>
+          <Hands time={time} accent={accent} textCol={textCol} show={tweaks.showHands}/>
+        </svg>
+
+        <button onClick={()=>setPanel(!panelOpen)} style={{
+          position:'absolute',top:'22px',right:'22px',
+          background:'none',border:'1px solid rgba(255,255,255,0.1)',
+          color:'rgba(240,237,230,0.28)',padding:'7px 14px',borderRadius:'3px',
+          fontSize:'10px',fontWeight:'700',letterSpacing:'0.14em',transition:'all 0.15s'}}
+          onMouseEnter={e=>{e.currentTarget.style.color='#f0ede6';e.currentTarget.style.borderColor='rgba(255,255,255,0.35)';}}
+          onMouseLeave={e=>{e.currentTarget.style.color='rgba(240,237,230,0.28)';e.currentTarget.style.borderColor='rgba(255,255,255,0.1)';}}>
+          {panelOpen?'← HIDE':'SETTINGS →'}
+        </button>
+      </div>
+
+      {/* SETTINGS PANEL */}
+      <div style={{width:panelOpen?'300px':'0',minWidth:panelOpen?'300px':'0',overflow:'hidden',
+        transition:'width 0.32s cubic-bezier(0.4,0,0.2,1),min-width 0.32s cubic-bezier(0.4,0,0.2,1)',
+        borderLeft:`1px solid ${DIVIDER}`,background:'#0d0d0d'}}>
+        <div style={{width:'300px',height:'100%',overflowY:'auto',padding:'32px 22px 72px'}}>
+
+          <div style={{fontSize:'10px',letterSpacing:'0.18em',fontWeight:'700',color:MUTED,marginBottom:'28px'}}>SETTINGS</div>
+
+          {/* Mode tabs */}
+          <div style={{marginBottom:'26px'}}>
+            <SLabel>MODE</SLabel>
+            <div style={{display:'flex',gap:'5px',marginBottom:'5px'}}>
+              <ModeBtn active={mode===1} onClick={()=>setMode(1)}>WORD</ModeBtn>
+              <ModeBtn active={mode===2} onClick={()=>setMode(2)}>12 WORDS</ModeBtn>
+              <ModeBtn active={mode===3} onClick={()=>setMode(3)}>ROWS</ModeBtn>
+            </div>
+            <ModeBtn active={mode===4} onClick={()=>setMode(4)} style={{width:'100%',display:'block',letterSpacing:'0.12em'}}>
+              CIRCULAR PATH
+            </ModeBtn>
+          </div>
+
+          <div style={{height:'1px',background:DIVIDER,marginBottom:'24px'}}/>
+
+          {/* MODE 1 */}
+          {mode===1&&(
+            <div className="fade-in">
+              <SLabel>WORD — ALL 12 POSITIONS</SLabel>
+              <SInput value={sw} onChange={e=>setSw(T(e.target.value))} maxLength={20} placeholder="TYPE HERE" large/>
+              <div style={{display:'flex',justifyContent:'space-between',marginTop:'7px',fontSize:'10px',color:MUTED}}>
+                <span>{sw.length} / 20</span><span>size → {sw_fs(Math.max(1,sw.trim().length))}px</span>
+              </div>
+              <div style={{marginTop:'12px',height:'2px',background:'rgba(255,255,255,0.07)',borderRadius:'1px',position:'relative'}}>
+                <div style={{position:'absolute',left:0,top:0,height:'100%',borderRadius:'1px',
+                  width:`${(sw.length/20)*100}%`,background:sw.length>=18?tweaks.accentColor:'#f0ede6',
+                  opacity:0.6,transition:'width 0.12s'}}/>
+              </div>
+              <div style={{display:'flex',justifyContent:'space-between',marginTop:'5px',fontSize:'9px',color:MUTED,letterSpacing:'0.1em'}}>
+                <span>LARGE</span><span>SMALL</span>
+              </div>
+            </div>
+          )}
+
+          {/* MODE 2 */}
+          {mode===2&&(
+            <div className="fade-in">
+              <SLabel>12 LABELS — EMPTY = HIDDEN</SLabel>
+              <div style={{display:'flex',flexDirection:'column',gap:'6px'}}>
+                {words12.map((w,i)=>(
+                  <div key={i} style={{display:'flex',alignItems:'center',gap:'9px'}}>
+                    <span style={{fontSize:'10px',color:MUTED,fontWeight:'700',width:'18px',textAlign:'right',flexShrink:0}}>{HOUR_LABELS[i]}</span>
+                    <div style={{flex:1}}><SInput value={w} onChange={e=>upd12(i,e.target.value)} maxLength={14} placeholder="EMPTY"/></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* MODE 3 */}
+          {mode===3&&(
+            <div className="fade-in">
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'14px'}}>
+                <SLabel>ROWS</SLabel>
+                <Counter value={rowCount} min={4} max={12} onChange={setRowCount}/>
+              </div>
+              <div style={{fontSize:'10px',color:MUTED,marginBottom:'14px',opacity:0.7,lineHeight:1.5}}>
+                Words are spaced to fill each row's chord width.
+              </div>
+              <div style={{display:'flex',flexDirection:'column',gap:'10px'}}>
+                {rowOffsets.map((yOff,i)=>{
+                  const max=rowMaxChars(yOff), val=rows6[i]||'';
+                  const {width:cw}=chordBounds(yOff);
+                  const cpct=Math.round((cw/(R*2))*100);
+                  return (
+                    <div key={i}>
+                      <div style={{display:'flex',justifyContent:'space-between',marginBottom:'4px'}}>
+                        <span style={{fontSize:'10px',color:MUTED,fontWeight:'700',letterSpacing:'0.08em'}}>ROW {i+1}</span>
+                        <span style={{fontSize:'10px',color:val.length>=max?accent:MUTED}}>{val.length} / {max}</span>
+                      </div>
+                      <div style={{height:'1.5px',background:'rgba(255,255,255,0.06)',borderRadius:'1px',position:'relative',marginBottom:'5px'}}>
+                        <div style={{position:'absolute',top:0,height:'100%',borderRadius:'1px',
+                          left:`${(100-cpct)/2}%`,width:`${cpct}%`,background:'rgba(255,255,255,0.12)'}}/>
+                      </div>
+                      <SInput value={val} onChange={e=>updRow(i,e.target.value)} maxLength={max}
+                        placeholder={i===0||i===rowCount-1?'NARROW':i===1||i===rowCount-2?'MEDIUM':'WIDE'}/>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* MODE 4 */}
+          {mode===4&&(
+            <div className="fade-in">
+              <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'20px'}}>
+                <SLabel>RINGS</SLabel>
+                <Counter value={ringCount} min={1} max={4} onChange={setRingCount}/>
+              </div>
+
+              <div style={{display:'flex',flexDirection:'column',gap:'18px',marginBottom:'22px'}}>
+                {Array.from({length:ringCount},(_,i)=>{
+                  const rs=ringSettings[i]||defaultRS();
+                  const r=RING_RADII[i];
+                  const approxMax=Math.floor(ringCirc(r)/(RING_FS[i]*0.6));
+                  const labels=['OUTER','RING 2','RING 3','INNER'];
+                  return (
+                    <div key={i} style={{borderLeft:`1.5px solid ${DIVIDER}`,paddingLeft:'12px'}}>
+                      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'8px'}}>
+                        <span style={{fontSize:'10px',color:'#f0ede6',fontWeight:'700',letterSpacing:'0.1em'}}>{labels[i]}</span>
+                        <span style={{fontSize:'10px',color:MUTED}}>r={r}px</span>
+                      </div>
+                      <div style={{marginBottom:'10px'}}>
+                        <STextarea value={rings[i]} onChange={e=>updRing(i,e.target.value)}
+                          maxLength={approxMax} placeholder="TEXT ON PATH"/>
+                      </div>
+                      <div style={{marginBottom:'8px'}}>
+                        <div style={{fontSize:'9px',letterSpacing:'0.1em',color:MUTED,fontWeight:'700',marginBottom:'5px'}}>SPEED</div>
+                        <div style={{display:'flex',gap:'4px'}}>
+                          {SPEED_OPTS.map(({k,l})=>(
+                            <SmBtn key={k} active={rs.speed===k} onClick={()=>updRS(i,'speed',k)}>{l}</SmBtn>
+                          ))}
+                        </div>
+                      </div>
+                      <div style={{display:'flex',gap:'10px',alignItems:'flex-start'}}>
+                        <div>
+                          <div style={{fontSize:'9px',letterSpacing:'0.1em',color:MUTED,fontWeight:'700',marginBottom:'5px'}}>DIR</div>
+                          <div style={{display:'flex',gap:'4px'}}>
+                            <SmBtn active={rs.dir==='cw'}  onClick={()=>updRS(i,'dir','cw')}>↻</SmBtn>
+                            <SmBtn active={rs.dir==='ccw'} onClick={()=>updRS(i,'dir','ccw')}>↺</SmBtn>
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{fontSize:'9px',letterSpacing:'0.1em',color:MUTED,fontWeight:'700',marginBottom:'5px'}}>JUSTIFY</div>
+                          <div style={{display:'flex',gap:'4px'}}>
+                            <SmBtn active={rs.justify}  onClick={()=>updRS(i,'justify',true)}>ON</SmBtn>
+                            <SmBtn active={!rs.justify} onClick={()=>updRS(i,'justify',false)}>OFF</SmBtn>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div style={{height:'1px',background:DIVIDER,marginBottom:'16px'}}/>
+              <SLabel>CENTER TEXT</SLabel>
+              <SInput value={centerText} onChange={e=>setCenterText(T(e.target.value))} maxLength={60} placeholder="EMPTY"/>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* TWEAKS PANEL */}
+      {tweaksVis&&(
+        <div style={{position:'fixed',bottom:'22px',left:'22px',background:'#111',
+          border:`1px solid ${DIVIDER}`,borderRadius:'5px',padding:'18px 20px',
+          minWidth:'220px',zIndex:1000,boxShadow:'0 12px 48px rgba(0,0,0,0.8)'}}>
+
+          {/* Header + minimise */}
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:tweaksMin?0:'16px'}}>
+            <div style={{fontSize:'10px',letterSpacing:'0.16em',fontWeight:'700',color:MUTED}}>TWEAKS</div>
+            <button onClick={()=>setTweaksMin(!tweaksMin)} style={{
+              background:'none',border:`1px solid ${IBDR}`,color:MUTED,
+              width:'22px',height:'22px',borderRadius:'3px',fontSize:'13px',
+              display:'flex',alignItems:'center',justifyContent:'center',
+              lineHeight:1,transition:'all 0.15s'}}
+              onMouseEnter={e=>{e.currentTarget.style.color='#f0ede6';e.currentTarget.style.borderColor='rgba(255,255,255,0.4)';}}
+              onMouseLeave={e=>{e.currentTarget.style.color=MUTED;e.currentTarget.style.borderColor=IBDR;}}>
+              {tweaksMin?'+':'−'}
+            </button>
+          </div>
+
+          {!tweaksMin&&(
+            <div style={{display:'flex',flexDirection:'column',gap:'14px'}}>
+
+              <div>
+                <SLabel>BACKGROUND</SLabel>
+                <div style={{display:'flex',gap:'5px'}}>
+                  {[['#000000','BLACK'],['#1f1f1f','GRAY'],['#8c0b0b','RED']].map(([c,l])=>(
+                    <button key={c} onClick={()=>setTweak('bgColor',c)} style={{flex:1,padding:'7px 4px',
+                      background:tweaks.bgColor===c?'#f0ede6':c,color:tweaks.bgColor===c?'#111':'#f0ede6',
+                      border:`1px solid ${tweaks.bgColor===c?'#f0ede6':'rgba(255,255,255,0.15)'}`,
+                      borderRadius:'3px',fontSize:'9px',fontWeight:'700',letterSpacing:'0.1em'}}>{l}</button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <SLabel>FACE</SLabel>
+                <div style={{display:'flex',gap:'7px'}}>
+                  {['#ffffff','#f5f2eb','#e8e0d0','#1c1c1c'].map(c=>(
+                    <button key={c} onClick={()=>setTweak('faceColor',c)} style={{
+                      width:'28px',height:'28px',borderRadius:'50%',background:c,
+                      border:tweaks.faceColor===c?'2px solid #f0ede6':'2px solid rgba(255,255,255,0.12)',
+                      transition:'border 0.15s'}}/>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <SLabel>ACCENT</SLabel>
+                <div style={{display:'flex',gap:'7px'}}>
+                  {['#e8402a','#2255e8','#22bb55','#cc22aa','#e8b022'].map(c=>(
+                    <button key={c} onClick={()=>setTweak('accentColor',c)} style={{
+                      width:'28px',height:'28px',borderRadius:'50%',background:c,
+                      border:tweaks.accentColor===c?'2px solid #f0ede6':'2px solid transparent'}}/>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <SLabel>FRAME</SLabel>
+                <div style={{display:'flex',gap:'5px'}}>
+                  {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
+                    <SmBtn key={l} active={tweaks.showFrame===v} onClick={()=>setTweak('showFrame',v)}>{l}</SmBtn>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <SLabel>HANDS</SLabel>
+                <div style={{display:'flex',gap:'5px'}}>
+                  {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
+                    <SmBtn key={l} active={tweaks.showHands===v} onClick={()=>setTweak('showHands',v)}>{l}</SmBtn>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <SLabel>TICKS</SLabel>
+                <div style={{display:'flex',gap:'5px'}}>
+                  {[['ON',true],['OFF',false]].map(([l,v])=>(
+                    <SmBtn key={l} active={tweaks.showTicks===v} onClick={()=>setTweak('showTicks',v)}>{l}</SmBtn>
+                  ))}
+                </div>
+              </div>
+
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
