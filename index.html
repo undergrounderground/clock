@@ -49,7 +49,7 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
   "accentColor": "#e8402a",
   "faceColor": "#ffffff",
   "showTicks": false,
-  "showHands": false
+  "showHands": true
 }/*EDITMODE-END*/;
 
 // ─── GEOMETRY ─────────────────────────────────────────────────────────────────
@@ -342,14 +342,10 @@ function App() {
     try{return{...TWEAK_DEFAULTS,...JSON.parse(localStorage.getItem('clk_tw')||'{}')};}
     catch{return TWEAK_DEFAULTS;}
   });
-  const [tweaksVis,setTweaksVis]=useState(false);
-  const [tweaksMin,setTweaksMin]=useState(false); // minimised state
 
   useEffect(()=>{
-    const h=e=>{
-      if(e.data?.type==='__activate_edit_mode')   setTweaksVis(true);
-      if(e.data?.type==='__deactivate_edit_mode') setTweaksVis(false);
-    };
+    // Keep tweaks toolbar toggle working if present, but controls live in panel
+    const h=e=>{};
     window.addEventListener('message',h);
     window.parent.postMessage({type:'__edit_mode_available'},'*');
     return ()=>window.removeEventListener('message',h);
@@ -585,98 +581,71 @@ function App() {
               <SInput value={centerText} onChange={e=>setCenterText(T(e.target.value))} maxLength={60} placeholder="EMPTY"/>
             </div>
           )}
-        </div>
-      </div>
+          {/* ── APPEARANCE */}
+          <div style={{height:'1px',background:DIVIDER,margin:'28px 0 24px'}}/>
+          <div style={{fontSize:'10px',letterSpacing:'0.18em',fontWeight:'700',color:MUTED,marginBottom:'20px'}}>APPEARANCE</div>
 
-      {/* TWEAKS PANEL */}
-      {tweaksVis&&(
-        <div style={{position:'fixed',bottom:'22px',left:'22px',background:'#111',
-          border:`1px solid ${DIVIDER}`,borderRadius:'5px',padding:'18px 20px',
-          minWidth:'220px',zIndex:1000,boxShadow:'0 12px 48px rgba(0,0,0,0.8)'}}>
-
-          {/* Header + minimise */}
-          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:tweaksMin?0:'16px'}}>
-            <div style={{fontSize:'10px',letterSpacing:'0.16em',fontWeight:'700',color:MUTED}}>TWEAKS</div>
-            <button onClick={()=>setTweaksMin(!tweaksMin)} style={{
-              background:'none',border:`1px solid ${IBDR}`,color:MUTED,
-              width:'22px',height:'22px',borderRadius:'3px',fontSize:'13px',
-              display:'flex',alignItems:'center',justifyContent:'center',
-              lineHeight:1,transition:'all 0.15s'}}
-              onMouseEnter={e=>{e.currentTarget.style.color='#f0ede6';e.currentTarget.style.borderColor='rgba(255,255,255,0.4)';}}
-              onMouseLeave={e=>{e.currentTarget.style.color=MUTED;e.currentTarget.style.borderColor=IBDR;}}>
-              {tweaksMin?'+':'−'}
-            </button>
+          <div style={{display:'flex',flexDirection:'column',gap:'16px'}}>
+            <div>
+              <SLabel>BACKGROUND</SLabel>
+              <div style={{display:'flex',gap:'5px'}}>
+                {[['#000000','BLACK'],['#1f1f1f','GRAY'],['#8c0b0b','RED']].map(([c,l])=>(
+                  <button key={c} onClick={()=>setTweak('bgColor',c)} style={{flex:1,padding:'7px 4px',
+                    background:tweaks.bgColor===c?'#f0ede6':c,color:tweaks.bgColor===c?'#111':'#f0ede6',
+                    border:`1px solid ${tweaks.bgColor===c?'#f0ede6':'rgba(255,255,255,0.15)'}`,
+                    borderRadius:'3px',fontSize:'9px',fontWeight:'700',letterSpacing:'0.1em'}}>{l}</button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <SLabel>FACE</SLabel>
+              <div style={{display:'flex',gap:'7px'}}>
+                {['#ffffff','#f5f2eb','#e8e0d0','#1c1c1c'].map(c=>(
+                  <button key={c} onClick={()=>setTweak('faceColor',c)} style={{
+                    width:'28px',height:'28px',borderRadius:'50%',background:c,
+                    border:tweaks.faceColor===c?'2px solid #f0ede6':'2px solid rgba(255,255,255,0.12)',
+                    transition:'border 0.15s'}}/>
+                ))}
+              </div>
+            </div>
+            <div>
+              <SLabel>ACCENT</SLabel>
+              <div style={{display:'flex',gap:'7px'}}>
+                {['#e8402a','#2255e8','#22bb55','#cc22aa','#e8b022'].map(c=>(
+                  <button key={c} onClick={()=>setTweak('accentColor',c)} style={{
+                    width:'28px',height:'28px',borderRadius:'50%',background:c,
+                    border:tweaks.accentColor===c?'2px solid #f0ede6':'2px solid transparent'}}/>
+                ))}
+              </div>
+            </div>
+            <div>
+              <SLabel>FRAME</SLabel>
+              <div style={{display:'flex',gap:'5px'}}>
+                {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
+                  <SmBtn key={l} active={tweaks.showFrame===v} onClick={()=>setTweak('showFrame',v)}>{l}</SmBtn>
+                ))}
+              </div>
+            </div>
+            <div>
+              <SLabel>HANDS</SLabel>
+              <div style={{display:'flex',gap:'5px'}}>
+                {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
+                  <SmBtn key={l} active={tweaks.showHands===v} onClick={()=>setTweak('showHands',v)}>{l}</SmBtn>
+                ))}
+              </div>
+            </div>
+            <div>
+              <SLabel>TICKS</SLabel>
+              <div style={{display:'flex',gap:'5px'}}>
+                {[['ON',true],['OFF',false]].map(([l,v])=>(
+                  <SmBtn key={l} active={tweaks.showTicks===v} onClick={()=>setTweak('showTicks',v)}>{l}</SmBtn>
+                ))}
+              </div>
+            </div>
           </div>
 
-          {!tweaksMin&&(
-            <div style={{display:'flex',flexDirection:'column',gap:'14px'}}>
-
-              <div>
-                <SLabel>BACKGROUND</SLabel>
-                <div style={{display:'flex',gap:'5px'}}>
-                  {[['#000000','BLACK'],['#1f1f1f','GRAY'],['#8c0b0b','RED']].map(([c,l])=>(
-                    <button key={c} onClick={()=>setTweak('bgColor',c)} style={{flex:1,padding:'7px 4px',
-                      background:tweaks.bgColor===c?'#f0ede6':c,color:tweaks.bgColor===c?'#111':'#f0ede6',
-                      border:`1px solid ${tweaks.bgColor===c?'#f0ede6':'rgba(255,255,255,0.15)'}`,
-                      borderRadius:'3px',fontSize:'9px',fontWeight:'700',letterSpacing:'0.1em'}}>{l}</button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <SLabel>FACE</SLabel>
-                <div style={{display:'flex',gap:'7px'}}>
-                  {['#ffffff','#f5f2eb','#e8e0d0','#1c1c1c'].map(c=>(
-                    <button key={c} onClick={()=>setTweak('faceColor',c)} style={{
-                      width:'28px',height:'28px',borderRadius:'50%',background:c,
-                      border:tweaks.faceColor===c?'2px solid #f0ede6':'2px solid rgba(255,255,255,0.12)',
-                      transition:'border 0.15s'}}/>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <SLabel>ACCENT</SLabel>
-                <div style={{display:'flex',gap:'7px'}}>
-                  {['#e8402a','#2255e8','#22bb55','#cc22aa','#e8b022'].map(c=>(
-                    <button key={c} onClick={()=>setTweak('accentColor',c)} style={{
-                      width:'28px',height:'28px',borderRadius:'50%',background:c,
-                      border:tweaks.accentColor===c?'2px solid #f0ede6':'2px solid transparent'}}/>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <SLabel>FRAME</SLabel>
-                <div style={{display:'flex',gap:'5px'}}>
-                  {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
-                    <SmBtn key={l} active={tweaks.showFrame===v} onClick={()=>setTweak('showFrame',v)}>{l}</SmBtn>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <SLabel>HANDS</SLabel>
-                <div style={{display:'flex',gap:'5px'}}>
-                  {[['SHOW',true],['HIDE',false]].map(([l,v])=>(
-                    <SmBtn key={l} active={tweaks.showHands===v} onClick={()=>setTweak('showHands',v)}>{l}</SmBtn>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <SLabel>TICKS</SLabel>
-                <div style={{display:'flex',gap:'5px'}}>
-                  {[['ON',true],['OFF',false]].map(([l,v])=>(
-                    <SmBtn key={l} active={tweaks.showTicks===v} onClick={()=>setTweak('showTicks',v)}>{l}</SmBtn>
-                  ))}
-                </div>
-              </div>
-
-            </div>
-          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
